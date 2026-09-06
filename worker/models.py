@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 class ReviewStatus(StrEnum):
     NEW = "new"
+    PENDING = "pending"
     PROCESSED = "processed"
 
 
@@ -25,6 +26,7 @@ class RemoteReview(BaseModel):
     status: ReviewStatus
     response: str | None = None
     tone: str | None = None
+    claimed: bool = False
     created_at: datetime
 
 
@@ -38,3 +40,4 @@ class ReviewUpdatePayload(BaseModel):
     status: ReviewStatus | None = None
     response: str | None = None
     tone: ReviewTone | None = None
+    claimed: bool | None = None

@@ -22,7 +22,7 @@ class ReviewSiteClient:
 
     async def fetch_reviews(self) -> list[RemoteReview]:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(f"{self._base_url}/api/reviews")
+            response = await client.get(f"{self._base_url}/api/reviews", headers=self._headers)
             response.raise_for_status()
         payload = response.json()
         return [RemoteReview.model_validate(item) for item in payload]

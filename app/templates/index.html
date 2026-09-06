@@ -279,6 +279,11 @@
       background: rgba(48, 214, 154, 0.12);
     }
 
+    .badge.pending {
+      color: #9ecbff;
+      background: rgba(81, 69, 229, 0.18);
+    }
+
     .badge.positive {
       color: #58e9b3;
       background: rgba(48, 214, 154, 0.12);
@@ -447,7 +452,7 @@
 
     <footer>
       <span><strong>ДИС Репутация 360</strong> · демонстрационный AI-проект</span>
-      <span>Автор: Степанов Д.А.</span>
+      <span>Автор: Степанов Д.А. · <a href="/operator" style="color: inherit;">панель оператора</a></span>
     </footer>
   </main>
 
@@ -471,7 +476,9 @@
     }
 
     function statusLabel(status) {
-      return status === "processed" ? "обработан" : "новый";
+      if (status === "processed") return "обработан";
+      if (status === "pending") return "на модерации";
+      return "новый";
     }
 
     function toneLabel(tone) {
@@ -538,7 +545,8 @@
             ${review.tone ? `<span class="badge ${escapeHtml(review.tone)}">${toneLabel(review.tone)}</span>` : ""}
           </div>
           <p class="review-text">${escapeHtml(review.text)}</p>
-          ${review.response ? `<div class="response-box"><strong>Ответ системы:</strong><br>${escapeHtml(review.response)}</div>` : ""}
+          ${review.status === "processed" && review.response ? `<div class="response-box"><strong>Ответ системы:</strong><br>${escapeHtml(review.response)}</div>` : ""}
+          ${review.status === "pending" ? `<div class="response-box">Ответ готовится и скоро появится.</div>` : ""}
           <form class="reply-form" data-parent-id="${review.id}">
             <div class="reply-grid">
               <input type="text" name="name" maxlength="255" placeholder="Ваше имя">

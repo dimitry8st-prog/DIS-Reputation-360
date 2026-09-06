@@ -27,6 +27,8 @@ async def lifespan(_: FastAPI):
         await connection.run_sync(Base.metadata.create_all)
         await connection.execute(text("ALTER TABLE reviews ADD COLUMN IF NOT EXISTS tone VARCHAR(32)"))
         await connection.execute(text("ALTER TABLE reviews ADD COLUMN IF NOT EXISTS parent_id INTEGER"))
+        await connection.execute(text("ALTER TABLE reviews ADD COLUMN IF NOT EXISTS claimed BOOLEAN NOT NULL DEFAULT FALSE"))
+        await connection.execute(text("ALTER TYPE review_status ADD VALUE IF NOT EXISTS 'PENDING'"))
     yield
 
 

@@ -37,6 +37,7 @@ class ReviewRead(BaseModel):
     status: ReviewStatus
     response: str | None
     tone: str | None
+    claimed: bool = False
     created_at: datetime
 
 
@@ -44,3 +45,4 @@ class ReviewUpdate(BaseModel):
     status: ReviewStatus | None = None
     response: str | None = None
     tone: ReviewTone | None = None
+    claimed: bool | None = None

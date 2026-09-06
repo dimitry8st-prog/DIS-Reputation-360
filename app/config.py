@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     worker_api_token: str = "change-me"
+    operator_token: str = ""
+
+    @computed_field
+    @property
+    def operator_access_token(self) -> str:
+        return self.operator_token or self.worker_api_token
 
     model_config = SettingsConfigDict(
         env_file=".env",
