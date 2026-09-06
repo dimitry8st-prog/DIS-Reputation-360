@@ -41,3 +41,15 @@ class ReviewUpdatePayload(BaseModel):
     response: str | None = None
     tone: ReviewTone | None = None
     claimed: bool | None = None
+
+
+class PipelineClaimResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    review_id: int
+    claimed: bool
+    reason: str
+    pipeline_status: str = "new"
+    tone: str | None = None
+    ai_draft: str | None = None
+    notified: bool = False

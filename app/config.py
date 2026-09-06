@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     app_port: int = 8000
     worker_api_token: str = "change-me"
     operator_token: str = ""
+    ai_author_name: str = "ДИС AI"
+    review_rate_limit: int = 5
+    review_rate_window_seconds: int = 60
 
     @computed_field
     @property

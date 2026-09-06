@@ -3,7 +3,14 @@ import logging
 import httpx
 
 from config import get_settings
-from models import RemoteReview, ReviewCreatePayload, ReviewStatus, ReviewUpdatePayload
+from models import (
+    PipelineClaimResult,
+    RemoteReview,
+    ReviewCreatePayload,
+    ReviewStatus,
+    ReviewTone,
+    ReviewUpdatePayload,
+)
 
 
 logger = logging.getLogger("worker.client")
@@ -51,3 +58,40 @@ class ReviewSiteClient:
             response.raise_for_status()
         logger.info("Review id=%s updated on target site", review_id)
         return RemoteReview.model_validate(response.json())
+
+    async def claim_review(self, review_id: int, worker_id: str) -> PipelineClaimResult:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                f"{self._base_url}/api/worker/reviews/{review_id}/claim",
+                headers=self._headers,
+                json={"worker_id": worker_id},
+            )
+            response.raise_for_status()
+        return PipelineClaimResult.model_validate(response.json())
+
+    async def complete_analysis(
+        self,
+        review_id: int,
+        worker_id: str,
+        tone: ReviewTone,
+        response_text: str,
+    ) -> dict:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                f"{self._base_url}/api/worker/reviews/{review_id}/analyze",
+                headers=self._headers,
+                json={"worker_id": worker_id, "tone": tone.value, "response": response_text},
+            )
+            response.raise_for_status()
+        logger.info("Review id=%s analysis stored on target site", review_id)
+        return response.json()
+
+    async def mark_notified(self, review_id: int, worker_id: str) -> dict:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                f"{self._base_url}/api/worker/reviews/{review_id}/notify",
+                headers=self._headers,
+                json={"worker_id": worker_id},
+            )
+            response.raise_for_status()
+        return response.json()

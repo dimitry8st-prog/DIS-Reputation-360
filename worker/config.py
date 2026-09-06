@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     target_site_url: str = "http://127.0.0.1:8000"
     worker_api_token: str = "change-me"
     worker_poll_interval: int = 10
+    worker_health_port: int = 8081
     state_file_path: str = "data/state.json"
     ai_author_name: str = "ДИС AI"
     openai_api_key: str = ""

@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.review import ReviewStatus, ReviewTone
+from app.services.security import sanitize_review_text
 
 
 class ReviewCreate(BaseModel):
@@ -21,7 +22,7 @@ class ReviewCreate(BaseModel):
     @field_validator("text")
     @classmethod
     def normalize_text(cls, value: str) -> str:
-        value = value.strip()
+        value = sanitize_review_text(value)
         if not value:
             raise ValueError("Review text cannot be empty.")
         return value
@@ -46,3 +47,27 @@ class ReviewUpdate(BaseModel):
     response: str | None = None
     tone: ReviewTone | None = None
     claimed: bool | None = None
+
+
+class PipelineClaimRequest(BaseModel):
+    worker_id: str = "worker"
+
+
+class PipelineClaimResponse(BaseModel):
+    review_id: int
+    claimed: bool
+    reason: str
+    pipeline_status: str = "new"
+    tone: str | None = None
+    ai_draft: str | None = None
+    notified: bool = False
+
+
+class PipelineAnalysisRequest(BaseModel):
+    worker_id: str = "worker"
+    tone: ReviewTone
+    response: str = ""
+
+
+class PipelineNotifyRequest(BaseModel):
+    worker_id: str = "worker"

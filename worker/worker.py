@@ -1,8 +1,11 @@
 import asyncio
 import logging
+import os
+import socket
 
 from client import ReviewSiteClient
 from config import get_settings
+from health import health, start_health_server
 from models import RemoteReview, ReviewStatus, ReviewTone, ReviewUpdatePayload
 from processor import analyze_review, detect_tone, parse_tone
 from state import get_worker_state
@@ -25,6 +28,7 @@ logger = logging.getLogger("worker")
 settings = get_settings()
 state = get_worker_state()
 client = ReviewSiteClient()
+WORKER_ID = f"{socket.gethostname()}-{os.getpid()}"
 
 
 def is_ai_authored(review_name: str | None) -> bool:
@@ -52,20 +56,22 @@ async def wait_for_site() -> None:
     while True:
         try:
             await client.check_site()
+            health.mark_site_ready()
             logger.info("Target site is ready")
             return
         except Exception as exc:  # noqa: BLE001
+            health.mark_error(str(exc))
             logger.warning("Target site is not ready yet: %s", exc)
             await asyncio.sleep(3)
 
 
-async def notify_about_review(review: RemoteReview) -> None:
-    if state.is_notified(review.id):
+async def notify_about_review(review: RemoteReview, already_notified: bool = False) -> None:
+    if already_notified:
         return
 
     notification_sent = await send_new_review_notification(review)
     if notification_sent:
-        state.mark_notified(review.id)
+        await client.mark_notified(review.id, WORKER_ID)
 
 
 async def push_review_update(
@@ -75,7 +81,6 @@ async def push_review_update(
     response_text: str | None = None,
     status: ReviewStatus,
     claimed: bool | None = None,
-    extra_ids: tuple[int, ...] = (),
 ) -> RemoteReview:
     payload = ReviewUpdatePayload(
         status=status,
@@ -84,86 +89,71 @@ async def push_review_update(
         claimed=claimed,
     )
     updated = await client.update_review(review.id, payload)
-    if status == ReviewStatus.PROCESSED:
-        state.mark_processed(review.id)
-    for extra_id in extra_ids:
-        state.mark_processed(extra_id)
     return updated
 
 
-async def recover_existing_answer(
-    review: RemoteReview,
-    all_reviews: list[RemoteReview],
-) -> bool:
+async def finish_with_existing_draft(review: RemoteReview, all_reviews: list[RemoteReview], draft: str, tone_value: str | None) -> dict:
     ai_reply = find_existing_ai_reply(review.id, all_reviews)
-    response_text = (review.response or "").strip()
-    if not response_text and ai_reply:
-        response_text = ai_reply.text.strip()
-
-    if not response_text:
-        return False
-
-    tone = parse_tone(review.tone) or detect_tone(review.text)
-    review.tone = tone.value
-    review.response = response_text
-    extra_ids: tuple[int, ...] = ()
-
     if ai_reply and ai_reply.status == ReviewStatus.NEW:
         await client.update_review(
             ai_reply.id,
-            ReviewUpdatePayload(
-                status=ReviewStatus.PROCESSED,
-                tone=ReviewTone.NEUTRAL,
-            ),
+            ReviewUpdatePayload(status=ReviewStatus.PROCESSED, tone=ReviewTone.NEUTRAL),
         )
-        extra_ids = (ai_reply.id,)
 
-    updated = await push_review_update(
-        review,
-        tone=tone,
-        response_text=response_text,
-        status=ReviewStatus.PENDING,
-        extra_ids=extra_ids,
-    )
-    await notify_about_review(updated)
-    logger.info("Review id=%s recovered as a pending draft", review.id)
-    return True
-
-
-async def notify_pending_reviews(all_reviews: list[RemoteReview]) -> None:
-    for review in all_reviews:
-        if review.status == ReviewStatus.PENDING and not state.is_notified(review.id):
-            await notify_about_review(review)
+    tone = parse_tone(tone_value) or detect_tone(review.text)
+    return await client.complete_analysis(review.id, WORKER_ID, tone, draft)
 
 
 async def process_new_reviews() -> int:
     all_reviews = await client.fetch_reviews()
     new_reviews = [review for review in all_reviews if review.status == ReviewStatus.NEW]
+    pending_reviews = [review for review in all_reviews if review.status == ReviewStatus.PENDING]
 
     for review in new_reviews:
         logger.info("Processing review id=%s", review.id)
+        claim = await client.claim_review(review.id, WORKER_ID)
+
+        if not claim.claimed:
+            logger.info("Review id=%s was not claimed: %s", review.id, claim.reason)
+            if claim.reason == "already_pending":
+                review.tone = claim.tone or review.tone
+                review.response = claim.ai_draft or review.response
+                await notify_about_review(review, already_notified=claim.notified)
+            continue
 
         if is_ai_authored(review.name):
             logger.info("Review id=%s was created by AI, marking as processed without reply", review.id)
             await push_review_update(review, tone=ReviewTone.NEUTRAL, status=ReviewStatus.PROCESSED)
             continue
 
-        if await recover_existing_answer(review, all_reviews):
-            continue
+        existing_draft = (claim.ai_draft or review.response or "").strip()
+        if existing_draft:
+            result = await finish_with_existing_draft(review, all_reviews, existing_draft, claim.tone or review.tone)
+        else:
+            tone, response_text = await analyze_review(review.text)
+            result = await client.complete_analysis(review.id, WORKER_ID, tone, response_text)
+            review.tone = tone.value
+            review.response = response_text
 
-        tone, response_text = await analyze_review(review.text)
-        review.tone = tone.value
-        review.response = response_text
-        updated = await push_review_update(
-            review,
-            tone=tone,
-            response_text=response_text,
-            status=ReviewStatus.PENDING,
-        )
-        await notify_about_review(updated)
-        logger.info("Review id=%s sent to operator queue with tone=%s", review.id, tone.value)
+        decision = result.get("decision")
+        payload = result.get("review") or {}
+        if payload:
+            review.tone = payload.get("tone") or review.tone
+            review.response = payload.get("response") or review.response
 
-    await notify_pending_reviews(await client.fetch_reviews())
+        if decision == "pending_review":
+            await notify_about_review(review)
+            logger.info("Review id=%s sent to operator queue with tone=%s", review.id, review.tone)
+        else:
+            logger.info("Review id=%s auto-published with tone=%s", review.id, review.tone)
+
+    for review in pending_reviews:
+        claim = await client.claim_review(review.id, WORKER_ID)
+        if claim.reason == "already_pending":
+            review.tone = claim.tone or review.tone
+            review.response = claim.ai_draft or review.response
+            await notify_about_review(review, already_notified=claim.notified)
+
     return len(new_reviews)
 
 
@@ -268,13 +258,20 @@ async def review_loop() -> None:
         settings.target_site_url,
     )
     while True:
-        processed_count = await process_new_reviews()
-        if processed_count:
-            logger.info("Processed %s review(s) in current iteration", processed_count)
+        try:
+            processed_count = await process_new_reviews()
+            health.mark_poll_ok()
+            if processed_count:
+                logger.info("Processed %s review(s) in current iteration", processed_count)
+        except Exception as exc:  # noqa: BLE001
+            health.mark_error(str(exc))
+            logger.exception("Review loop failed: %s", exc)
         await asyncio.sleep(settings.worker_poll_interval)
 
 
 async def main() -> None:
+    await start_health_server("0.0.0.0", settings.worker_health_port)
+    logger.info("Worker health endpoint is listening on port %s", settings.worker_health_port)
     await wait_for_site()
     await asyncio.gather(review_loop(), telegram_update_loop())
 

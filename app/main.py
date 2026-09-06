@@ -3,13 +3,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
+from app.api.pipeline import router as pipeline_router
 from app.api.routes import router
 from app.db.base import Base
-from app.db.session import engine
-from app.models import Review  # noqa: F401
+from app.db.session import AsyncSessionLocal, engine
+from app.models import Review, ReviewEvent, ReviewProcessing  # noqa: F401
 
 
 logging.basicConfig(
@@ -35,3 +37,24 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Reviews App", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 app.include_router(router)
+app.include_router(pipeline_router)
+
+
+@app.get("/health")
+async def health() -> JSONResponse:
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        database = "ok"
+        code = 200
+        status_value = "ok"
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Health check failed: %s", exc)
+        database = "error"
+        code = 503
+        status_value = "error"
+
+    return JSONResponse(
+        status_code=code,
+        content={"status": status_value, "api": "ok", "database": database},
+    )
