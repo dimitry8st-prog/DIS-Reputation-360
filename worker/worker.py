@@ -3,8 +3,8 @@ import logging
 
 from client import ReviewSiteClient
 from config import get_settings
-from models import ReviewCreatePayload, ReviewStatus, ReviewTone, ReviewUpdatePayload
-from processor import detect_tone, generate_response
+from models import RemoteReview, ReviewStatus, ReviewTone, ReviewUpdatePayload
+from processor import analyze_review, detect_tone, parse_tone
 from state import get_worker_state
 from telegram_bot import send_new_review_notification
 
@@ -25,6 +25,13 @@ def is_ai_authored(review_name: str | None) -> bool:
     return review_name.strip().casefold() == settings.ai_author_name.strip().casefold()
 
 
+def find_existing_ai_reply(review_id: int, reviews: list[RemoteReview]) -> RemoteReview | None:
+    for item in reviews:
+        if item.parent_id == review_id and is_ai_authored(item.name):
+            return item
+    return None
+
+
 async def wait_for_site() -> None:
     logger.info("Waiting for target site at %s", settings.target_site_url)
     while True:
@@ -37,51 +44,51 @@ async def wait_for_site() -> None:
             await asyncio.sleep(3)
 
 
-async def process_new_reviews() -> int:
-    reviews = await client.fetch_new_reviews()
+async def notify_about_review(review: RemoteReview) -> None:
+    if state.is_notified(review.id):
+        return
 
-    for review in reviews:
-        logger.info("Processing review id=%s", review.id)
+    notification_sent = await send_new_review_notification(review)
+    if notification_sent:
+        state.mark_notified(review.id)
 
-        if is_ai_authored(review.name):
-            logger.info("Review id=%s was created by AI, marking as processed without reply", review.id)
-            await client.update_review(
-                review.id,
-                ReviewUpdatePayload(
-                    status=ReviewStatus.PROCESSED,
-                    tone=ReviewTone.NEUTRAL,
-                ),
-            )
-            state.mark_processed(review.id)
-            continue
 
-        tone = detect_tone(review.text)
-        review.tone = tone.value
+async def mark_site_processed(
+    review: RemoteReview,
+    *,
+    tone: ReviewTone,
+    response_text: str | None = None,
+    extra_ids: tuple[int, ...] = (),
+) -> None:
+    payload = ReviewUpdatePayload(
+        status=ReviewStatus.PROCESSED,
+        tone=tone,
+        response=response_text,
+    )
+    await client.update_review(review.id, payload)
+    state.mark_processed(review.id)
+    for extra_id in extra_ids:
+        state.mark_processed(extra_id)
 
-        if not state.is_notified(review.id):
-            notification_sent = await send_new_review_notification(review)
-            if notification_sent:
-                state.mark_notified(review.id)
 
-        if state.is_processed(review.id):
-            logger.info("Review id=%s already processed in local state, skipping duplicate", review.id)
-            continue
+async def recover_existing_answer(
+    review: RemoteReview,
+    all_reviews: list[RemoteReview],
+) -> bool:
+    ai_reply = find_existing_ai_reply(review.id, all_reviews)
+    response_text = (review.response or "").strip()
+    if not response_text and ai_reply:
+        response_text = ai_reply.text.strip()
 
-        response_text = await generate_response(review.text)
-        ai_reply = await client.create_review(
-            ReviewCreatePayload(
-                parent_id=review.id,
-                name=settings.ai_author_name,
-                text=response_text,
-            ),
-        )
-        await client.update_review(
-            review.id,
-            ReviewUpdatePayload(
-                status=ReviewStatus.PROCESSED,
-                tone=tone,
-            ),
-        )
+    if not response_text:
+        return False
+
+    tone = parse_tone(review.tone) or detect_tone(review.text)
+    review.tone = tone.value
+    await notify_about_review(review)
+    extra_ids: tuple[int, ...] = ()
+
+    if ai_reply and ai_reply.status == ReviewStatus.NEW:
         await client.update_review(
             ai_reply.id,
             ReviewUpdatePayload(
@@ -89,11 +96,35 @@ async def process_new_reviews() -> int:
                 tone=ReviewTone.NEUTRAL,
             ),
         )
-        state.mark_processed(ai_reply.id)
-        state.mark_processed(review.id)
-        logger.info("Review id=%s processed", review.id)
+        extra_ids = (ai_reply.id,)
 
-    return len(reviews)
+    await mark_site_processed(review, tone=tone, response_text=response_text, extra_ids=extra_ids)
+    logger.info("Review id=%s recovered from an existing answer", review.id)
+    return True
+
+
+async def process_new_reviews() -> int:
+    all_reviews = await client.fetch_reviews()
+    new_reviews = [review for review in all_reviews if review.status == ReviewStatus.NEW]
+
+    for review in new_reviews:
+        logger.info("Processing review id=%s", review.id)
+
+        if is_ai_authored(review.name):
+            logger.info("Review id=%s was created by AI, marking as processed without reply", review.id)
+            await mark_site_processed(review, tone=ReviewTone.NEUTRAL)
+            continue
+
+        if await recover_existing_answer(review, all_reviews):
+            continue
+
+        tone, response_text = await analyze_review(review.text)
+        review.tone = tone.value
+        await notify_about_review(review)
+        await mark_site_processed(review, tone=tone, response_text=response_text)
+        logger.info("Review id=%s processed with tone=%s", review.id, tone.value)
+
+    return len(new_reviews)
 
 
 async def main() -> None:

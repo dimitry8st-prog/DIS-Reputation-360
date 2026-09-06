@@ -1,4 +1,6 @@
+import json
 import logging
+import re
 
 from openai import AsyncOpenAI
 
@@ -17,6 +19,14 @@ NEGATIVE_MARKERS = {
     "плохо", "ужас", "отврат", "проблем", "не работает", "ошибка", "долго",
     "медленно", "разочар", "сломал", "недоволен", "bad", "terrible", "awful",
 }
+VALID_TONES = {item.value: item for item in ReviewTone}
+TONE_ALIASES = {
+    "положительный": ReviewTone.POSITIVE,
+    "позитивный": ReviewTone.POSITIVE,
+    "отрицательный": ReviewTone.NEGATIVE,
+    "негативный": ReviewTone.NEGATIVE,
+    "нейтральный": ReviewTone.NEUTRAL,
+}
 
 
 def detect_tone(review_text: str) -> ReviewTone:
@@ -29,6 +39,13 @@ def detect_tone(review_text: str) -> ReviewTone:
     if positive_score > negative_score:
         return ReviewTone.POSITIVE
     return ReviewTone.NEUTRAL
+
+
+def parse_tone(value: str | None) -> ReviewTone | None:
+    if not value:
+        return None
+    normalized = value.strip().lower()
+    return VALID_TONES.get(normalized) or TONE_ALIASES.get(normalized)
 
 
 def build_fallback_response(review_text: str) -> str:
@@ -53,23 +70,46 @@ def build_fallback_response(review_text: str) -> str:
     )
 
 
-async def generate_response(review_text: str) -> str:
+def _extract_json_payload(raw: str) -> dict:
+    text = raw.strip()
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+    if fenced:
+        text = fenced.group(1).strip()
+    return json.loads(text)
+
+
+def parse_analysis(raw: str) -> tuple[ReviewTone, str] | None:
+    try:
+        payload = _extract_json_payload(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+
+    tone = parse_tone(str(payload.get("tone", "")))
+    response = str(payload.get("response", "")).strip()
+    if tone is None or not response:
+        return None
+    return tone, response
+
+
+async def analyze_review(review_text: str) -> tuple[ReviewTone, str]:
     if not settings.openai_api_key:
-        logger.info("OPENAI_API_KEY is not set, using fallback response generation")
-        return build_fallback_response(review_text)
+        logger.info("OPENAI_API_KEY is not set, using fallback analysis")
+        return detect_tone(review_text), build_fallback_response(review_text)
 
     client = AsyncOpenAI(api_key=settings.openai_api_key)
     prompt = (
-        "Ты помощник поддержки, который отвечает на отзывы и комментарии клиентов на русском языке. "
-        "Нужно отвечать на каждый входящий текст: позитивный, негативный, нейтральный, короткий или эмоциональный. "
-        "Сформируй естественный, вежливый и уместный ответ от лица компании. "
+        "Ты помощник поддержки, который анализирует отзывы и комментарии клиентов. "
+        "Определи тональность текста и сформируй естественный, вежливый ответ от лица компании. "
+        "Тональность должна быть строго одной из: positive, negative, neutral. "
         "Если текст негативный, извинись и предложи помочь. "
         "Если текст позитивный, поблагодари. "
         "Если текст нейтральный, коротко отреагируй по существу без просьбы обязательно что-то уточнять. "
         "Не используй markdown, канцелярит, шаблонные фразы и подписи. "
         "Не повторяй отзыв дословно. "
         "Ответ должен быть на русском языке и не длиннее 3 предложений.\n\n"
-        f"Отзыв: {review_text}"
+        f"Отзыв: {review_text}\n\n"
+        "Верни строго JSON без пояснений и без markdown: "
+        '{"tone":"positive|negative|neutral","response":"текст ответа"}'
     )
 
     try:
@@ -77,11 +117,11 @@ async def generate_response(review_text: str) -> str:
             model=settings.openai_model,
             input=prompt,
         )
-        text = (response.output_text or "").strip()
-        if text:
-            return text
-        logger.warning("OpenAI returned empty output_text, using fallback")
+        parsed = parse_analysis((response.output_text or "").strip())
+        if parsed:
+            return parsed
+        logger.warning("OpenAI returned an unusable analysis payload, using fallback")
     except Exception as exc:  # noqa: BLE001
         logger.exception("OpenAI request failed, using fallback: %s", exc)
 
-    return build_fallback_response(review_text)
+    return detect_tone(review_text), build_fallback_response(review_text)

@@ -498,8 +498,36 @@
       return roots;
     }
 
+    function isSystemReply(child, parent) {
+      const childText = String(child.text || "").trim();
+      const parentResponse = String(parent.response || "").trim();
+      const author = String(child.name || "").trim().toLowerCase();
+      return Boolean(
+        (parentResponse && childText === parentResponse) ||
+        author === "дис ai"
+      );
+    }
+
+    function visibleChildren(review) {
+      const result = [];
+
+      for (const child of review.children) {
+        if (isSystemReply(child, review)) {
+          result.push(...visibleChildren(child));
+          continue;
+        }
+
+        result.push({
+          ...child,
+          children: visibleChildren(child)
+        });
+      }
+
+      return result;
+    }
+
     function renderReview(review) {
-      const childrenHtml = review.children.map(renderReview).join("");
+      const childrenHtml = visibleChildren(review).map(renderReview).join("");
 
       return `
         <article class="review-item">
