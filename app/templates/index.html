@@ -131,6 +131,7 @@
       background: rgba(4, 14, 31, 0.58);
       font-size: 12px;
       font-weight: 700;
+      text-decoration: none;
     }
 
     .mascot-wrap {
@@ -175,6 +176,26 @@
 
     .panel {
       padding: 24px;
+    }
+
+    .promo {
+      margin-bottom: 24px;
+      padding: 24px;
+    }
+
+    .promo-copy {
+      margin: 0 0 16px;
+      color: var(--muted);
+      line-height: 1.6;
+      font-size: 15px;
+    }
+
+    .promo video {
+      display: block;
+      width: 100%;
+      border-radius: 16px;
+      background: #050321;
+      border: 1px solid var(--border);
     }
 
     form {
@@ -363,6 +384,30 @@
       background: rgba(3, 14, 33, 0.4);
     }
 
+    .promo {
+      margin-bottom: 24px;
+      padding: 24px;
+    }
+
+    .promo h2 {
+      margin: 0 0 10px;
+    }
+
+    .promo-copy {
+      margin: 0 0 16px;
+      color: var(--muted);
+      line-height: 1.6;
+      font-size: 15px;
+    }
+
+    .promo video {
+      display: block;
+      width: 100%;
+      border-radius: 16px;
+      background: #050321;
+      border: 1px solid var(--border);
+    }
+
     footer {
       display: flex;
       justify-content: space-between;
@@ -418,10 +463,23 @@
           <span class="feature">Анализ тональности</span>
           <span class="feature">AI-ответы 24/7</span>
           <span class="feature">Telegram-контроль</span>
+          <a class="feature" href="#demo">Демо-ролик</a>
         </div>
       </div>
       <div class="mascot-wrap">
         <img class="mascot" src="../static/dis-mascot.jpg" alt="Маскот ДИС — цифровой синий лис">
+      </div>
+    </section>
+
+    <section class="panel promo" id="demo">
+      <div>
+        <h2>Демо для портфолио</h2>
+        <p class="promo-copy">Короткий ролик о сервисе: отзыв с сайта, тон, ответ OpenAI, уведомление в Telegram и контур оператора.</p>
+        <video controls playsinline preload="metadata" poster="/static/dis-mascot.jpg">
+          <source src="/static/dis-reputatsiya-360.mp4" type="video/mp4">
+          Видео не поддерживается браузером. Скачайте файл
+          <a href="/static/dis-reputatsiya-360.mp4">dis-reputatsiya-360.mp4</a>.
+        </video>
       </div>
     </section>
 

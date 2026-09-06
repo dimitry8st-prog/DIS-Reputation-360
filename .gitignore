@@ -1,5 +1,6 @@
 .env
 .venv/
+videos/
 __pycache__/
 *.py[cod]
 data/
