@@ -81,6 +81,7 @@ async def push_review_update(
     response_text: str | None = None,
     status: ReviewStatus,
     claimed: bool | None = None,
+    as_operator: bool = False,
 ) -> RemoteReview:
     payload = ReviewUpdatePayload(
         status=status,
@@ -88,8 +89,9 @@ async def push_review_update(
         response=response_text,
         claimed=claimed,
     )
-    updated = await client.update_review(review.id, payload)
-    return updated
+    if as_operator:
+        return await client.operator_update_review(review.id, payload)
+    return await client.update_review(review.id, payload)
 
 
 async def finish_with_existing_draft(review: RemoteReview, all_reviews: list[RemoteReview], draft: str, tone_value: str | None) -> dict:
@@ -177,7 +179,7 @@ async def handle_callback(callback: dict) -> None:
         return
 
     if action == "take":
-        updated = await push_review_update(review, status=review.status, claimed=True)
+        updated = await push_review_update(review, status=review.status, claimed=True, as_operator=True)
         await answer_callback_query(callback_id, "Отзыв взят в работу")
         await send_chat_message(f"Отзыв #{review.id} взят в работу.", updated)
         return
@@ -197,6 +199,7 @@ async def handle_callback(callback: dict) -> None:
         status=ReviewStatus.PROCESSED,
         response_text=review.response,
         claimed=True,
+        as_operator=True,
     )
     await answer_callback_query(callback_id, "Ответ опубликован")
     await send_chat_message(f"Ответ на отзыв #{review.id} опубликован.")
@@ -225,6 +228,7 @@ async def handle_text_message(message: dict) -> None:
         status=ReviewStatus.PENDING,
         response_text=text,
         claimed=True,
+        as_operator=True,
     )
     state.set_edit_wait(chat_id, None)
     await send_chat_message(f"Черновик для отзыва #{review.id} обновлён. Можно публиковать.", updated)

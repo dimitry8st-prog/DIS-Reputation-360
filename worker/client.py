@@ -20,7 +20,11 @@ settings = get_settings()
 class ReviewSiteClient:
     def __init__(self) -> None:
         self._base_url = settings.target_site_url.rstrip("/")
-        self._headers = {"X-Worker-Token": settings.worker_api_token}
+        self._worker_headers = {"X-Worker-Token": settings.worker_api_token}
+        self._operator_headers = {
+            "X-Operator-Token": settings.operator_access_token,
+            "X-Worker-Token": settings.worker_api_token,
+        }
 
     async def check_site(self) -> None:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -29,7 +33,7 @@ class ReviewSiteClient:
 
     async def fetch_reviews(self) -> list[RemoteReview]:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(f"{self._base_url}/api/reviews", headers=self._headers)
+            response = await client.get(f"{self._base_url}/api/reviews", headers=self._worker_headers)
             response.raise_for_status()
         payload = response.json()
         return [RemoteReview.model_validate(item) for item in payload]
@@ -52,18 +56,29 @@ class ReviewSiteClient:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.patch(
                 f"{self._base_url}/api/reviews/{review_id}",
-                headers=self._headers,
+                headers=self._worker_headers,
                 json=payload.model_dump(mode="json", exclude_none=True),
             )
             response.raise_for_status()
         logger.info("Review id=%s updated on target site", review_id)
         return RemoteReview.model_validate(response.json())
 
+    async def operator_update_review(self, review_id: int, payload: ReviewUpdatePayload) -> RemoteReview:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.patch(
+                f"{self._base_url}/api/operator/reviews/{review_id}",
+                headers=self._operator_headers,
+                json=payload.model_dump(mode="json", exclude_none=True),
+            )
+            response.raise_for_status()
+        logger.info("Review id=%s updated by operator path", review_id)
+        return RemoteReview.model_validate(response.json())
+
     async def claim_review(self, review_id: int, worker_id: str) -> PipelineClaimResult:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.post(
                 f"{self._base_url}/api/worker/reviews/{review_id}/claim",
-                headers=self._headers,
+                headers=self._worker_headers,
                 json={"worker_id": worker_id},
             )
             response.raise_for_status()
@@ -79,7 +94,7 @@ class ReviewSiteClient:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.post(
                 f"{self._base_url}/api/worker/reviews/{review_id}/analyze",
-                headers=self._headers,
+                headers=self._worker_headers,
                 json={"worker_id": worker_id, "tone": tone.value, "response": response_text},
             )
             response.raise_for_status()
@@ -90,7 +105,7 @@ class ReviewSiteClient:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.post(
                 f"{self._base_url}/api/worker/reviews/{review_id}/notify",
-                headers=self._headers,
+                headers=self._worker_headers,
                 json={"worker_id": worker_id},
             )
             response.raise_for_status()

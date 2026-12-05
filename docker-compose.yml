@@ -1,6 +1,8 @@
+name: dis-rep-pilot
+
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16
     restart: unless-stopped
     env_file:
       - path: .env
@@ -9,6 +11,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-reviews_db}
       POSTGRES_USER: ${POSTGRES_USER:-reviews_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reviews_password}
+    ports:
+      - "${POSTGRES_PUBLISH_PORT:-15432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,9 +28,11 @@ services:
       - path: .env
         required: false
     environment:
+      APP_ENV: ${APP_ENV:-production}
       POSTGRES_HOST: db
+      REQUIRE_HUMAN_PUBLISH: ${REQUIRE_HUMAN_PUBLISH:-true}
     ports:
-      - "${APP_PORT:-8000}:8000"
+      - "${APP_PORT:-18000}:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -50,6 +56,7 @@ services:
       - path: .env
         required: false
     environment:
+      APP_ENV: ${APP_ENV:-production}
       TARGET_SITE_URL: http://web:8000
       STATE_FILE_PATH: /service/data/state.json
     volumes:
@@ -73,4 +80,3 @@ services:
 volumes:
   postgres_data:
   worker_state:
-

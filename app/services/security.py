@@ -27,11 +27,15 @@ class SlidingWindowLimiter:
         return True
 
 
-settings = get_settings()
-review_limiter = SlidingWindowLimiter(
-    limit=settings.review_rate_limit,
-    window_seconds=settings.review_rate_window_seconds,
-)
+def _limiter() -> SlidingWindowLimiter:
+    settings = get_settings()
+    return SlidingWindowLimiter(
+        limit=settings.review_rate_limit,
+        window_seconds=settings.review_rate_window_seconds,
+    )
+
+
+review_limiter = _limiter()
 
 
 def sanitize_review_text(value: str) -> str:
@@ -44,7 +48,7 @@ def sanitize_review_text(value: str) -> str:
 def is_reserved_ai_name(name: str | None) -> bool:
     if not name:
         return False
-    reserved = settings.ai_author_name.strip().casefold()
+    reserved = get_settings().ai_author_name.strip().casefold()
     return bool(reserved) and name.strip().casefold() == reserved
 
 

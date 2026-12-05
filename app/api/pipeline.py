@@ -14,10 +14,10 @@ from app.services.pipeline import claim_review, complete_analysis, mark_notified
 
 
 router = APIRouter(prefix="/api/worker")
-settings = get_settings()
 
 
 def require_worker(token: str | None) -> None:
+    settings = get_settings()
     if not token or token != settings.worker_api_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid worker token.")
 

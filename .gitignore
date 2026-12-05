@@ -5,4 +5,5 @@ __pycache__/
 *.py[cod]
 data/
 .pytest_cache/
-
+backups/
+.pilot_review_id.txt

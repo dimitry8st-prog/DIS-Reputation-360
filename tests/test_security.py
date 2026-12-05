@@ -46,7 +46,14 @@ def test_review_create_schema_strips_text() -> None:
     raise AssertionError("empty text must be rejected")
 
 
-def test_moderation_rule() -> None:
+def test_moderation_rule(monkeypatch) -> None:
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("REQUIRE_HUMAN_PUBLISH", "false")
+    get_settings.cache_clear()
     assert needs_moderation(ReviewTone.NEGATIVE)
     assert needs_moderation(ReviewTone.NEUTRAL)
     assert not needs_moderation(ReviewTone.POSITIVE)
+    get_settings.cache_clear()

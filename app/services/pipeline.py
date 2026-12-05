@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.models.processing import ReviewEvent, ReviewProcessing
 from app.models.review import Review, ReviewStatus, ReviewTone
 from app.schemas import ReviewUpdate
@@ -18,6 +19,9 @@ def utcnow() -> datetime:
 
 
 def needs_moderation(tone: ReviewTone | str | None) -> bool:
+    settings = get_settings()
+    if settings.human_publish_required:
+        return True
     value = tone.value if isinstance(tone, ReviewTone) else (tone or "")
     return value != ReviewTone.POSITIVE.value
 
@@ -125,13 +129,16 @@ async def claim_review(session: AsyncSession, review_id: int, worker_id: str) ->
     }
 
 
-def _publish(review: Review, processing: ReviewProcessing, response_text: str, tone: str) -> None:
+def _publish(review: Review, processing: ReviewProcessing, response_text: str, tone: str | None) -> None:
     now = utcnow()
     review.status = ReviewStatus.PROCESSED
     review.response = response_text
-    review.tone = tone
+    if tone:
+        review.tone = tone
+    review.claimed = True
     processing.status = "published"
-    processing.tone = tone
+    if tone:
+        processing.tone = tone
     processing.ai_draft = response_text
     processing.published_response = response_text
     processing.analyzed_at = processing.analyzed_at or now
@@ -208,15 +215,76 @@ async def mark_notified(session: AsyncSession, review_id: int, worker_id: str) -
     return {"notified": True, "already_done": True}
 
 
+async def publish_review(
+    session: AsyncSession,
+    review_id: int,
+    *,
+    response_text: str | None = None,
+    tone: ReviewTone | str | None = None,
+    source: str,
+    operator_id: str | None = None,
+    claim: bool = True,
+) -> dict:
+    """Atomically publish one review. Concurrent callers yield a single publication."""
+    review = await session.execute(select(Review).where(Review.id == review_id).with_for_update())
+    review = review.scalar_one_or_none()
+    if review is None:
+        return {"ok": False, "reason": "not_found", "review": None, "created_publication": False}
+
+    processing_result = await session.execute(
+        select(ReviewProcessing).where(ReviewProcessing.review_id == review_id).with_for_update()
+    )
+    processing = processing_result.scalar_one_or_none()
+    if processing is None:
+        processing = ReviewProcessing(review_id=review_id, status="new")
+        session.add(processing)
+        await session.flush()
+
+    if processing.status == "published" or review.status == ReviewStatus.PROCESSED:
+        return {
+            "ok": True,
+            "reason": "already_published",
+            "review": review,
+            "created_publication": False,
+        }
+
+    draft = (response_text if response_text is not None else review.response or processing.ai_draft or "").strip()
+    if not draft:
+        return {"ok": False, "reason": "empty_draft", "review": review, "created_publication": False}
+
+    tone_value: str | None
+    if isinstance(tone, ReviewTone):
+        tone_value = tone.value
+    elif tone:
+        tone_value = str(tone)
+    else:
+        tone_value = review.tone or processing.tone
+
+    if claim:
+        review.claimed = True
+        processing.assigned_operator_id = operator_id or processing.assigned_operator_id or "operator"
+
+    _publish(review, processing, draft, tone_value)
+    add_event(session, review.id, "published", source, operator_id=operator_id)
+    await session.flush()
+    return {
+        "ok": True,
+        "reason": "published",
+        "review": review,
+        "created_publication": True,
+    }
+
+
 async def sync_processing_from_review(
     session: AsyncSession,
     review: Review,
     payload: ReviewUpdate,
     source: str,
     operator_id: str | None = None,
-) -> None:
+) -> dict:
     processing = await get_or_create_processing(session, review.id)
     now = utcnow()
+    result = {"created_publication": False, "reason": processing.status}
 
     if payload.response is not None:
         processing.ai_draft = payload.response
@@ -230,11 +298,27 @@ async def sync_processing_from_review(
         add_event(session, review.id, "taken", source, operator_id=processing.assigned_operator_id)
 
     if payload.status == ReviewStatus.PROCESSED:
-        processing.status = "published"
-        processing.published_response = review.response
-        processing.published_at = now
-        processing.processed_at = processing.processed_at or now
-        add_event(session, review.id, "published", source, operator_id=operator_id)
+        publish_result = await publish_review(
+            session,
+            review.id,
+            response_text=payload.response if payload.response is not None else review.response,
+            tone=payload.tone or review.tone,
+            source=source,
+            operator_id=operator_id,
+            claim=True,
+        )
+        result = {
+            "created_publication": publish_result["created_publication"],
+            "reason": publish_result["reason"],
+        }
+        if publish_result["review"] is not None:
+            await session.refresh(review)
     elif payload.status == ReviewStatus.PENDING:
-        processing.status = "pending_review"
-        add_event(session, review.id, "edited", source, operator_id=operator_id)
+        if processing.status != "published" and review.status != ReviewStatus.PROCESSED:
+            processing.status = "pending_review"
+            review.status = ReviewStatus.PENDING
+            add_event(session, review.id, "edited", source, operator_id=operator_id)
+            processing.processed_at = processing.processed_at or now
+            result = {"created_publication": False, "reason": "pending_review"}
+
+    return result

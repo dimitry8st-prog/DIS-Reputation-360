@@ -1,12 +1,14 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    app_env: str = "development"
     target_site_url: str = "http://127.0.0.1:8000"
     worker_api_token: str = "change-me"
+    operator_token: str = ""
     worker_poll_interval: int = 10
     worker_health_port: int = 8081
     state_file_path: str = "data/state.json"
@@ -23,6 +25,17 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @computed_field
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().casefold() == "production"
+
+    @computed_field
+    @property
+    def operator_access_token(self) -> str:
+        return self.operator_token or self.worker_api_token
+
 
 @lru_cache
 def get_settings() -> Settings:
