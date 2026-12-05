@@ -172,13 +172,19 @@ async def complete_analysis(
     review = await session.get(Review, review_id)
     if review is None:
         return {"already_done": True, "decision": "skipped", "reason": "not_found"}
-    await get_or_create_processing(session, review_id)
+    production = get_settings().is_production
+    if production:
+        if await session.get(ReviewProcessing, review_id) is None:
+            return {"already_done": True, "decision": "skipped", "reason": "claim_required"}
+    else:
+        await get_or_create_processing(session, review_id)
 
     result = await session.execute(
         select(Review, ReviewProcessing)
         .join(ReviewProcessing, ReviewProcessing.review_id == Review.id)
         .where(Review.id == review_id)
         .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
     )
     row = result.first()
     if row is None:
@@ -187,6 +193,13 @@ async def complete_analysis(
     review, processing = row
     if processing.status == "published" or review.status == ReviewStatus.PROCESSED:
         return {"already_done": True, "decision": "published", "reason": "already_published"}
+
+    if production and (
+        review.status != ReviewStatus.NEW
+        or processing.status != "analyzing"
+        or processing.lock_owner != worker_id
+    ):
+        return {"already_done": True, "decision": "skipped", "reason": "claim_required"}
 
     draft = response_text.strip() or (processing.ai_draft or "")
     tone_value = tone.value

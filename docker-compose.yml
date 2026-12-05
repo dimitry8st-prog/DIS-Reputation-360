@@ -4,15 +4,10 @@ services:
   db:
     image: postgres:16
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-reviews_db}
       POSTGRES_USER: ${POSTGRES_USER:-reviews_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reviews_password}
-    ports:
-      - "${POSTGRES_PUBLISH_PORT:-15432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,15 +19,20 @@ services:
   web:
     build: ./app
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
     environment:
       APP_ENV: ${APP_ENV:-production}
       POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:-reviews_db}
+      POSTGRES_USER: ${POSTGRES_USER:-reviews_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reviews_password}
+      WORKER_API_TOKEN: ${WORKER_API_TOKEN:-change-me}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
       REQUIRE_HUMAN_PUBLISH: ${REQUIRE_HUMAN_PUBLISH:-true}
+      AI_AUTHOR_NAME: ${AI_AUTHOR_NAME:-ДИС AI}
+      REVIEW_RATE_LIMIT: ${REVIEW_RATE_LIMIT:-5}
+      REVIEW_RATE_WINDOW_SECONDS: ${REVIEW_RATE_WINDOW_SECONDS:-60}
     ports:
-      - "${APP_PORT:-18000}:8000"
+      - "127.0.0.1:${APP_PORT:-18000}:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -52,13 +52,19 @@ services:
   worker:
     build: ./worker
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
     environment:
       APP_ENV: ${APP_ENV:-production}
       TARGET_SITE_URL: http://web:8000
+      WORKER_API_TOKEN: ${WORKER_API_TOKEN:-change-me}
+      WORKER_POLL_INTERVAL: ${WORKER_POLL_INTERVAL:-10}
+      WORKER_HEALTH_PORT: ${WORKER_HEALTH_PORT:-8081}
       STATE_FILE_PATH: /service/data/state.json
+      AI_AUTHOR_NAME: ${AI_AUTHOR_NAME:-ДИС AI}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_USER_CHAT_ID: ${TELEGRAM_USER_CHAT_ID:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
     volumes:
       - worker_state:/service/data
     depends_on:
@@ -70,7 +76,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=3)",
+          "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['WORKER_HEALTH_PORT'] + '/health', timeout=3)",
         ]
       interval: 10s
       timeout: 5s

@@ -95,12 +95,13 @@ async def push_review_update(
 
 
 async def finish_with_existing_draft(review: RemoteReview, all_reviews: list[RemoteReview], draft: str, tone_value: str | None) -> dict:
-    ai_reply = find_existing_ai_reply(review.id, all_reviews)
-    if ai_reply and ai_reply.status == ReviewStatus.NEW:
-        await client.update_review(
-            ai_reply.id,
-            ReviewUpdatePayload(status=ReviewStatus.PROCESSED, tone=ReviewTone.NEUTRAL),
-        )
+    if not settings.is_production:
+        ai_reply = find_existing_ai_reply(review.id, all_reviews)
+        if ai_reply and ai_reply.status == ReviewStatus.NEW:
+            await client.update_review(
+                ai_reply.id,
+                ReviewUpdatePayload(status=ReviewStatus.PROCESSED, tone=ReviewTone.NEUTRAL),
+            )
 
     tone = parse_tone(tone_value) or detect_tone(review.text)
     return await client.complete_analysis(review.id, WORKER_ID, tone, draft)
@@ -124,8 +125,11 @@ async def process_new_reviews() -> int:
             continue
 
         if is_ai_authored(review.name):
-            logger.info("Review id=%s was created by AI, marking as processed without reply", review.id)
-            await push_review_update(review, tone=ReviewTone.NEUTRAL, status=ReviewStatus.PROCESSED)
+            if settings.is_production:
+                await client.complete_analysis(review.id, WORKER_ID, ReviewTone.NEUTRAL, review.text)
+            else:
+                logger.info("Review id=%s was created by AI, marking as processed without reply", review.id)
+                await push_review_update(review, tone=ReviewTone.NEUTRAL, status=ReviewStatus.PROCESSED)
             continue
 
         existing_draft = (claim.ai_draft or review.response or "").strip()
@@ -146,8 +150,10 @@ async def process_new_reviews() -> int:
         if decision == "pending_review":
             await notify_about_review(review)
             logger.info("Review id=%s sent to operator queue with tone=%s", review.id, review.tone)
-        else:
+        elif decision == "published" and not result.get("already_done"):
             logger.info("Review id=%s auto-published with tone=%s", review.id, review.tone)
+        else:
+            logger.info("Review id=%s analysis skipped: %s", review.id, result.get("reason"))
 
     for review in pending_reviews:
         claim = await client.claim_review(review.id, WORKER_ID)

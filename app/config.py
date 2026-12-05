@@ -8,6 +8,8 @@ WEAK_SECRETS = {
     "",
     "change-me",
     "replace-with-long-random-token",
+    "replace-with-worker-token",
+    "replace-with-operator-token",
     "replace-with-strong-password",
     "reviews_password",
 }
@@ -45,9 +47,7 @@ class Settings(BaseSettings):
     @computed_field
     @property
     def human_publish_required(self) -> bool:
-        if self.require_human_publish is not None:
-            return self.require_human_publish
-        return self.is_production
+        return self.is_production or bool(self.require_human_publish)
 
     @computed_field
     @property

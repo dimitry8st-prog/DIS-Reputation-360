@@ -21,10 +21,6 @@ class ReviewSiteClient:
     def __init__(self) -> None:
         self._base_url = settings.target_site_url.rstrip("/")
         self._worker_headers = {"X-Worker-Token": settings.worker_api_token}
-        self._operator_headers = {
-            "X-Operator-Token": settings.operator_access_token,
-            "X-Worker-Token": settings.worker_api_token,
-        }
 
     async def check_site(self) -> None:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -64,10 +60,13 @@ class ReviewSiteClient:
         return RemoteReview.model_validate(response.json())
 
     async def operator_update_review(self, review_id: int, payload: ReviewUpdatePayload) -> RemoteReview:
+        if settings.is_production:
+            raise RuntimeError("Production review updates must use the operator panel.")
+        headers = {**self._worker_headers, "X-Operator-Token": settings.operator_access_token}
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.patch(
                 f"{self._base_url}/api/operator/reviews/{review_id}",
-                headers=self._operator_headers,
+                headers=headers,
                 json=payload.model_dump(mode="json", exclude_none=True),
             )
             response.raise_for_status()

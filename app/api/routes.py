@@ -150,18 +150,27 @@ async def update_review(
     if not worker_ok and not operator_ok:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid worker token.")
 
+    settings = get_settings()
+    if settings.is_production and not operator_ok:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Use the worker pipeline to save drafts. Review updates require an operator.",
+        )
+
     review = await session.get(Review, review_id)
     if review is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review not found.")
 
-    settings = get_settings()
-    if payload.status == ReviewStatus.PROCESSED and worker_ok and not operator_ok:
-        if settings.is_production or settings.human_publish_required:
-            if not is_system_ai_review(review):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Worker token cannot publish customer reviews.",
-                )
+    if (
+        settings.human_publish_required
+        and payload.status == ReviewStatus.PROCESSED
+        and not operator_ok
+        and not is_system_ai_review(review)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Worker token cannot publish customer reviews.",
+        )
 
     source = "worker" if worker_ok and not operator_ok else "web"
     operator_id = "operator" if operator_ok else ("worker" if is_system_ai_review(review) else None)

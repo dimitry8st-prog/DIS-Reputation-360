@@ -21,7 +21,7 @@ def get_target_chat_id() -> str:
 
 
 def is_telegram_configured() -> bool:
-    return bool(settings.telegram_bot_token and get_target_chat_id())
+    return not settings.is_production and bool(settings.telegram_bot_token and get_target_chat_id())
 
 
 def _api_url(method: str) -> str:

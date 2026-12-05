@@ -4,106 +4,79 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+import app.db.session as session_module
+import app.main as main_module
 from app.config import get_settings
-from app.db.base import Base
 from app.main import app
 from app.models.processing import ReviewEvent
 from app.models.review import Review, ReviewStatus
-from app.services.pipeline import publish_review
 
 
-POSTGRES_URL = os.getenv(
-    "PILOT_DATABASE_URL",
-    "postgresql+asyncpg://pilot_user:pilot_db_secret_9f3a@127.0.0.1:15432/reviews_db",
+POSTGRES_URL = os.getenv("PILOT_DATABASE_URL")
+pytestmark = pytest.mark.skipif(
+    not POSTGRES_URL, reason="Set PILOT_DATABASE_URL to a dedicated PostgreSQL test database"
 )
-
-
-def postgres_available() -> bool:
-    async def _check() -> bool:
-        engine = create_async_engine(POSTGRES_URL, future=True)
-        try:
-            async with engine.connect() as connection:
-                await connection.execute(text("SELECT 1"))
-            return True
-        except Exception:  # noqa: BLE001
-            return False
-        finally:
-            await engine.dispose()
-
-    return asyncio.run(_check())
-
-
-pytestmark = pytest.mark.skipif(not postgres_available(), reason="PostgreSQL pilot stand is not reachable")
+WORKER_TOKEN = "pilot-worker-test-token"
+OPERATOR_TOKEN = "pilot-operator-test-token"
 
 
 @pytest.fixture
 async def pg_env(monkeypatch):
-    get_settings.cache_clear()
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("POSTGRES_HOST", "127.0.0.1")
-    monkeypatch.setenv("POSTGRES_PORT", "15432")
-    monkeypatch.setenv("POSTGRES_DB", "reviews_db")
-    monkeypatch.setenv("POSTGRES_USER", "pilot_user")
-    monkeypatch.setenv("POSTGRES_PASSWORD", "pilot_db_secret_9f3a")
-    monkeypatch.setenv("WORKER_API_TOKEN", "pilot-worker-token-111")
-    monkeypatch.setenv("OPERATOR_TOKEN", "pilot-operator-token-222")
-    monkeypatch.setenv("REQUIRE_HUMAN_PUBLISH", "true")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pilot-test-settings-password")
+    monkeypatch.setenv("WORKER_API_TOKEN", WORKER_TOKEN)
+    monkeypatch.setenv("OPERATOR_TOKEN", OPERATOR_TOKEN)
+    monkeypatch.setenv("REQUIRE_HUMAN_PUBLISH", "false")
     get_settings.cache_clear()
 
-    settings = get_settings()
-    engine = create_async_engine(settings.database_url, future=True)
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-        await connection.execute(text("ALTER TABLE reviews ADD COLUMN IF NOT EXISTS tone VARCHAR(32)"))
-        await connection.execute(text("ALTER TABLE reviews ADD COLUMN IF NOT EXISTS parent_id INTEGER"))
-        await connection.execute(text("ALTER TABLE reviews ADD COLUMN IF NOT EXISTS claimed BOOLEAN NOT NULL DEFAULT FALSE"))
-        await connection.execute(text("ALTER TYPE review_status ADD VALUE IF NOT EXISTS 'PENDING'"))
-
-    # Rebind app session maker to the pilot database.
-    import app.db.session as session_module
-    import app.main as main_module
-
-    session_module.engine = engine
-    session_module.AsyncSessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
-    main_module.engine = engine
-    main_module.AsyncSessionLocal = session_module.AsyncSessionLocal
-
-    yield settings
-
-    await engine.dispose()
-    get_settings.cache_clear()
+    engine = create_async_engine(POSTGRES_URL)
+    session_factory = async_sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(session_module, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(main_module, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(main_module, "engine", engine)
+    try:
+        async with app.router.lifespan_context(app):
+            yield session_factory
+    finally:
+        await engine.dispose()
+        get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
-async def test_postgres_draft_hidden_worker_cannot_publish_and_single_concurrent_publish(pg_env) -> None:
+@pytest.mark.parametrize("tone", ["negative", "neutral", "positive"])
+async def test_postgres_operator_only_publication(pg_env, tone: str) -> None:
     marker = f"pilot-{uuid.uuid4().hex[:8]}"
+    draft = f"Черновик для {marker}"
+    worker_headers = {"X-Worker-Token": WORKER_TOKEN}
+    operator_headers = {"X-Operator-Token": OPERATOR_TOKEN}
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         created = await client.post(
             "/api/reviews",
-            json={"name": "Пилот", "text": f"Ужасно и плохо, ничего не работает ({marker})"},
+            json={"name": "Пилот", "text": f"Тестовый отзыв ({marker})"},
         )
         assert created.status_code == 201, created.text
         review_id = created.json()["id"]
+        review_url = f"/api/reviews/{review_id}"
+        worker_url = f"/api/worker/reviews/{review_id}"
+        operator_url = f"/api/operator/reviews/{review_id}"
 
-        # Simulate worker analysis -> draft queue.
-        analyze = await client.post(
-            f"/api/worker/reviews/{review_id}/claim",
-            headers={"X-Worker-Token": "pilot-worker-token-111"},
-            json={"worker_id": "test-worker"},
+        claim = await client.post(f"{worker_url}/claim", headers=worker_headers, json={"worker_id": "test-worker"})
+        assert claim.status_code == 200, claim.text
+        assert claim.json()["claimed"] is True
+        other_worker = await client.post(
+            f"{worker_url}/analyze",
+            headers=worker_headers,
+            json={"worker_id": "other-worker", "tone": tone, "response": "Другой черновик"},
         )
-        assert analyze.status_code == 200, analyze.text
+        assert other_worker.json()["reason"] == "claim_required"
         stored = await client.post(
-            f"/api/worker/reviews/{review_id}/analyze",
-            headers={"X-Worker-Token": "pilot-worker-token-111"},
-            json={
-                "worker_id": "test-worker",
-                "tone": "negative",
-                "response": f"Черновик для {marker}",
-            },
+            f"{worker_url}/analyze",
+            headers=worker_headers,
+            json={"worker_id": "test-worker", "tone": tone, "response": draft},
         )
         assert stored.status_code == 200, stored.text
         assert stored.json()["decision"] == "pending_review"
@@ -113,38 +86,34 @@ async def test_postgres_draft_hidden_worker_cannot_publish_and_single_concurrent
         assert all(item["id"] != review_id for item in public_feed.json())
 
         worker_publish = await client.patch(
-            f"/api/reviews/{review_id}",
-            headers={"X-Worker-Token": "pilot-worker-token-111"},
-            json={"status": "processed", "response": f"Черновик для {marker}"},
+            review_url, headers=worker_headers, json={"status": "processed", "response": draft}
         )
         assert worker_publish.status_code == 403
 
-        worker_ops = await client.get(
-            "/api/operator/reviews",
-            headers={"X-Worker-Token": "pilot-worker-token-111"},
-        )
+        worker_ops = await client.get("/api/operator/reviews", headers=worker_headers)
         assert worker_ops.status_code == 401
 
-        async def confirm(session_label: str):
+        async def confirm():
             return await client.patch(
-                f"/api/operator/reviews/{review_id}",
-                headers={"X-Operator-Token": "pilot-operator-token-222"},
-                json={"status": "processed", "response": f"Черновик для {marker}", "claimed": True},
+                operator_url, headers=operator_headers, json={"status": "processed"}
             )
 
-        first, second = await asyncio.gather(confirm("a"), confirm("b"))
+        first, second = await asyncio.gather(confirm(), confirm())
         assert first.status_code == 200
         assert second.status_code == 200
         assert first.json()["status"] == "processed"
         assert second.json()["status"] == "processed"
 
+        for update in ({"response": "Правка от воркера"}, {"status": "pending"}):
+            worker_update = await client.patch(review_url, headers=worker_headers, json=update)
+            assert worker_update.status_code == 403
+
         public_after = await client.get("/api/reviews")
         published = [item for item in public_after.json() if item["id"] == review_id]
         assert len(published) == 1
-        assert published[0]["response"] == f"Черновик для {marker}"
+        assert published[0]["response"] == draft
 
-    session_factory = async_sessionmaker(bind=create_async_engine(POSTGRES_URL, future=True), expire_on_commit=False)
-    async with session_factory() as session:
+    async with pg_env() as session:
         events = (
             await session.execute(
                 select(func.count())
