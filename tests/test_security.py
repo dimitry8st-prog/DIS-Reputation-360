@@ -50,3 +50,30 @@ def test_moderation_rule() -> None:
     assert needs_moderation(ReviewTone.NEGATIVE)
     assert needs_moderation(ReviewTone.NEUTRAL)
     assert not needs_moderation(ReviewTone.POSITIVE)
+
+
+async def test_positive_draft_requires_operator_and_retry_preserves_edits(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from app.models.processing import ReviewProcessing
+    from app.models.review import Review, ReviewStatus
+    from app.services import pipeline
+
+    review = Review(id=1)
+    state = ReviewProcessing(review_id=1, status="processing")
+    result = Mock()
+    result.first.return_value = (review, state)
+    session = Mock()
+    session.get = AsyncMock(return_value=review)
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    monkeypatch.setattr(pipeline, "get_or_create_processing", AsyncMock(return_value=state))
+    decision = await pipeline.complete_analysis(session, 1, "worker", ReviewTone.POSITIVE, "draft")
+    assert decision["decision"] == "pending_review"
+    assert review.status == ReviewStatus.PENDING
+    assert state.published_at is None
+    review.response = "edited"
+    retry = await pipeline.complete_analysis(session, 1, "worker", ReviewTone.POSITIVE, "retry")
+    assert retry["already_done"]
+    assert review.response == "edited"
+    session.commit.assert_awaited_once()

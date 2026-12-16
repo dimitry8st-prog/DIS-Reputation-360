@@ -125,22 +125,6 @@ async def claim_review(session: AsyncSession, review_id: int, worker_id: str) ->
     }
 
 
-def _publish(review: Review, processing: ReviewProcessing, response_text: str, tone: str) -> None:
-    now = utcnow()
-    review.status = ReviewStatus.PROCESSED
-    review.response = response_text
-    review.tone = tone
-    processing.status = "published"
-    processing.tone = tone
-    processing.ai_draft = response_text
-    processing.published_response = response_text
-    processing.analyzed_at = processing.analyzed_at or now
-    processing.processed_at = now
-    processing.published_at = now
-    processing.lock_owner = None
-    processing.locked_at = None
-
-
 def _queue_for_operator(review: Review, processing: ReviewProcessing, response_text: str, tone: str) -> None:
     now = utcnow()
     review.status = ReviewStatus.PENDING
@@ -183,15 +167,13 @@ async def complete_analysis(
 
     draft = response_text.strip() or (processing.ai_draft or "")
     tone_value = tone.value
-    if needs_moderation(tone):
-        _queue_for_operator(review, processing, draft, tone_value)
-        decision = "pending_review"
-        add_event(session, review_id, "analyzed", "worker", operator_id=worker_id, detail=tone_value)
-    else:
-        _publish(review, processing, draft, tone_value)
-        decision = "published"
-        add_event(session, review_id, "analyzed", "worker", operator_id=worker_id, detail=tone_value)
-        add_event(session, review_id, "published", "worker", operator_id=worker_id, detail="auto")
+    if processing.status in QUEUE_STATUSES:
+        return {"already_done": True, "decision": processing.status, "reason": "already_queued"}
+
+    # Sentiment affects editorial review only. All drafts require operator approval.
+    _queue_for_operator(review, processing, draft, tone_value)
+    decision = "pending_review"
+    add_event(session, review_id, "analyzed", "worker", operator_id=worker_id, detail=tone_value)
 
     await session.commit()
     await session.refresh(review)
